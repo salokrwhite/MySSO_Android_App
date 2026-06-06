@@ -9,8 +9,9 @@ import androidx.security.crypto.MasterKey
 import com.XiaoBaiAccount.mobile.BuildConfig
 
 class SecureSessionStore(context: Context) {
+    val appContext: Context = context.applicationContext
     private val prefs = createSecurePrefs(context)
-    val deviceKeyStore = DeviceKeyStore(context.applicationContext)
+    val deviceKeyStore = DeviceKeyStore(appContext)
 
     val apiBase: String
         get() = normalizeApiBase(BuildConfig.DEFAULT_API_BASE)

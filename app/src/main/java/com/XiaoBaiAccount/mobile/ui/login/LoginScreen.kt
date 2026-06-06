@@ -62,6 +62,10 @@ fun LoginScreen(
     onResetPassword: (String, String, String) -> Unit,
     onCompleteMfaLogin: (String) -> Unit,
     onResendMfaLoginCode: () -> Unit,
+    onSendLoginStepUpCode: (String) -> Unit,
+    onCompleteLoginStepUp: (String, String) -> Unit,
+    onSendPhoneBindingCode: (String) -> Unit,
+    onCompletePhoneBinding: (String, String) -> Unit,
     onBackToLogin: () -> Unit,
     modifier: Modifier = Modifier,
     settings: UiSettings,
@@ -82,15 +86,19 @@ fun LoginScreen(
                         AuthMode.Register -> t("auth.createAccount")
                         AuthMode.ForgotPassword -> t("auth.forgotPassword")
                         AuthMode.MfaLogin -> t("auth.twoFactorVerification")
+                        AuthMode.RiskStepUp -> t("auth.riskStepUpVerification")
+                        AuthMode.PhoneBinding -> t("auth.phoneBinding")
                         AuthMode.Login -> loginTitle
                     },
                     summary = when (mode) {
                         AuthMode.Register -> t("auth.registerSummary")
                         AuthMode.ForgotPassword -> t("auth.resetPasswordSummary")
                         AuthMode.MfaLogin -> t("auth.mfaSummary")
+                        AuthMode.RiskStepUp -> t("auth.riskStepUpSummary")
+                        AuthMode.PhoneBinding -> t("auth.phoneBindingSummary")
                         AuthMode.Login -> t("auth.signInSummary")
                     },
-                    icon = if (mode == AuthMode.MfaLogin) Icons.Rounded.VerifiedUser else Icons.Rounded.AccountCircle,
+                    icon = if (mode == AuthMode.MfaLogin || mode == AuthMode.RiskStepUp) Icons.Rounded.VerifiedUser else Icons.Rounded.AccountCircle,
                 )
             }
         }
@@ -105,6 +113,8 @@ fun LoginScreen(
                     AuthMode.Register -> RegisterForm(state, onSendRegisterCode, onRegister, onBackToLogin, settings)
                     AuthMode.ForgotPassword -> ForgotPasswordForm(state, onSendResetPasswordCode, onResetPassword, onBackToLogin, settings)
                     AuthMode.MfaLogin -> MfaLoginForm(state, onCompleteMfaLogin, onResendMfaLoginCode, onBackToLogin, settings)
+                    AuthMode.RiskStepUp -> RiskStepUpForm(state, onSendLoginStepUpCode, onCompleteLoginStepUp, onBackToLogin, settings)
+                    AuthMode.PhoneBinding -> PhoneBindingForm(state, onSendPhoneBindingCode, onCompletePhoneBinding, onBackToLogin, settings)
                 }
             }
         }
@@ -386,6 +396,116 @@ private fun SendCodeButton(
             }
             Text(text = text, color = contentColor)
         }
+    }
+}
+
+@Composable
+private fun RiskStepUpForm(
+    state: AppState,
+    onSendCode: (String) -> Unit,
+    onComplete: (String, String) -> Unit,
+    onBack: () -> Unit,
+    settings: UiSettings,
+) {
+    var emailCode by remember { mutableStateOf("") }
+    var smsCode by remember { mutableStateOf("") }
+    val mode = state.stepUpMode
+    val needsEmail = mode == "email" || mode == "email_and_sms"
+    val needsSms = mode == "sms" || mode == "email_and_sms"
+    MiuixCard(settings) {
+        if (!needsEmail && !needsSms) {
+            Text(
+                text = t("auth.extraVerificationRequired"),
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            )
+        }
+        if (needsEmail) {
+            FieldRow(Icons.Rounded.Mail, t("field.emailCode")) {
+                TextField(emailCode, { emailCode = it }, maxLines = 1, modifier = Modifier.fillMaxWidth())
+            }
+            if (state.stepUpMaskedEmailTarget.isNotBlank()) {
+                Text(
+                    text = t("auth.codeSentTo") + " ${state.stepUpMaskedEmailTarget}",
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
+            SendCodeButton(
+                onClick = { onSendCode("email") },
+                enabled = !state.loading && state.stepUpChallengeToken.isNotBlank() && state.loginStepUpCodeCooldownSeconds <= 0,
+                text = when {
+                    state.loginStepUpCodeCooldownSeconds > 0 -> "${t("auth.resendCode")} (${state.loginStepUpCodeCooldownSeconds}s)"
+                    state.loading -> t("action.sending")
+                    else -> t("auth.sendEmailCode")
+                },
+            )
+        }
+        if (needsSms) {
+            FieldRow(Icons.Rounded.VerifiedUser, t("field.smsCode")) {
+                TextField(smsCode, { smsCode = it }, maxLines = 1, modifier = Modifier.fillMaxWidth())
+            }
+            if (state.stepUpMaskedPhoneTarget.isNotBlank()) {
+                Text(
+                    text = t("auth.codeSentTo") + " ${state.stepUpMaskedPhoneTarget}",
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
+            SendCodeButton(
+                onClick = { onSendCode("sms") },
+                enabled = !state.loading && state.stepUpChallengeToken.isNotBlank() && state.loginStepUpCodeCooldownSeconds <= 0,
+                text = when {
+                    state.loginStepUpCodeCooldownSeconds > 0 -> "${t("auth.resendCode")} (${state.loginStepUpCodeCooldownSeconds}s)"
+                    state.loading -> t("action.sending")
+                    else -> t("auth.sendSmsCode")
+                },
+            )
+        }
+        SendCodeButton(
+            onClick = { onComplete(emailCode, smsCode) },
+            enabled = !state.loading && state.stepUpChallengeToken.isNotBlank() && (needsEmail || needsSms) &&
+                (!needsEmail || emailCode.isNotBlank()) && (!needsSms || smsCode.isNotBlank()),
+            text = t("auth.finishSignIn"),
+            icon = Icons.Rounded.VerifiedUser,
+        )
+        BackButton(onBack)
+    }
+}
+
+@Composable
+private fun PhoneBindingForm(
+    state: AppState,
+    onSendCode: (String) -> Unit,
+    onComplete: (String, String) -> Unit,
+    onBack: () -> Unit,
+    settings: UiSettings,
+) {
+    var phone by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    MiuixCard(settings) {
+        FieldRow(Icons.Rounded.VerifiedUser, t("field.phone")) {
+            TextField(phone, { phone = it }, maxLines = 1, modifier = Modifier.fillMaxWidth())
+        }
+        SendCodeButton(
+            onClick = { onSendCode(phone) },
+            enabled = !state.loading && state.phoneBindingChallengeToken.isNotBlank() && phone.isNotBlank() && state.phoneBindingCodeCooldownSeconds <= 0,
+            text = when {
+                state.phoneBindingCodeCooldownSeconds > 0 -> "${t("auth.resendCode")} (${state.phoneBindingCodeCooldownSeconds}s)"
+                state.loading -> t("action.sending")
+                else -> t("auth.sendSmsCode")
+            },
+        )
+        FieldRow(Icons.Rounded.VerifiedUser, t("field.smsCode")) {
+            TextField(code, { code = it }, maxLines = 1, modifier = Modifier.fillMaxWidth())
+        }
+        SendCodeButton(
+            onClick = { onComplete(phone, code) },
+            enabled = !state.loading && state.phoneBindingChallengeToken.isNotBlank() && phone.isNotBlank() && code.isNotBlank(),
+            text = t("auth.finishSignIn"),
+            icon = Icons.Rounded.VerifiedUser,
+        )
+        BackButton(onBack)
     }
 }
 

@@ -1,6 +1,7 @@
 package com.XiaoBaiAccount.mobile
 
 import android.app.Application
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.XiaoBaiAccount.mobile.data.*
@@ -26,11 +27,19 @@ data class AppState(
     val mfaChallengeToken: String = "",
     val mfaMethod: String = "",
     val mfaMaskedTarget: String = "",
+    val stepUpChallengeToken: String = "",
+    val stepUpMode: String = "",
+    val stepUpMaskedEmailTarget: String = "",
+    val stepUpMaskedPhoneTarget: String = "",
+    val phoneBindingChallengeToken: String = "",
+    val phoneBindingReason: String = "",
     val registerCodeCooldownSeconds: Int = 0,
     val resetPasswordCodeCooldownSeconds: Int = 0,
     val currentMfaCodeCooldownSeconds: Int = 0,
     val changeEmailCodeCooldownSeconds: Int = 0,
     val mfaLoginCodeCooldownSeconds: Int = 0,
+    val loginStepUpCodeCooldownSeconds: Int = 0,
+    val phoneBindingCodeCooldownSeconds: Int = 0,
 )
 
 enum class AuthMode {
@@ -38,6 +47,8 @@ enum class AuthMode {
     Register,
     ForgotPassword,
     MfaLogin,
+    RiskStepUp,
+    PhoneBinding,
 }
 
 data class CaptchaUiChallenge(
@@ -46,6 +57,8 @@ data class CaptchaUiChallenge(
     val target: String,
     val country: String = "",
     val currentPassword: String = "",
+    val channel: String = "",
+    val phone: String = "",
     val email: String = "",
     val password: String = "",
     val image: String,
@@ -55,6 +68,7 @@ data class CaptchaUiChallenge(
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
+    private val logTag = "MySSOApp"
     private val store = SecureSessionStore(application)
     private val api = MySSOApi(store)
     private val _state = MutableStateFlow(AppState())
@@ -64,6 +78,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var currentMfaCooldownJob: Job? = null
     private var changeEmailCooldownJob: Job? = null
     private var mfaLoginCooldownJob: Job? = null
+    private var loginStepUpCooldownJob: Job? = null
+    private var phoneBindingCooldownJob: Job? = null
 
     init {
         refresh()
@@ -101,6 +117,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 mfaChallengeToken = "",
                 mfaMethod = "",
                 mfaMaskedTarget = "",
+                stepUpChallengeToken = "",
+                stepUpMode = "",
+                stepUpMaskedEmailTarget = "",
+                stepUpMaskedPhoneTarget = "",
+                phoneBindingChallengeToken = "",
+                phoneBindingReason = "",
             )
         }
     }
@@ -137,6 +159,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 captchaSign = captchaPayload.sign,
             )
         )
+        handleLoginFlowResult(result, email.trim(), password)
+    }
+
+    private suspend fun handleLoginFlowResult(result: LoginResponse, email: String = "", password: String = "") {
+        Log.d(
+            logTag,
+            "loginFlow requiresMfa=${result.requiresMfa}, requiresStepUp=${result.requiresStepUp}, requiresPhoneBinding=${result.requiresPhoneBinding}, requiresMfaEnrollment=${result.requiresMfaEnrollment}, requiresDeletion=${result.requiresDeletionConfirmation}, hasUser=${result.user != null}"
+        )
         if (result.requiresMfa) {
             _state.update {
                 it.copy(
@@ -152,9 +182,44 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
+        if (result.requiresStepUp) {
+            _state.update {
+                it.copy(
+                    loading = false,
+                    authMode = AuthMode.RiskStepUp,
+                    pendingLoginEmail = email.trim(),
+                    pendingLoginPassword = password,
+                    stepUpChallengeToken = result.stepUpChallengeToken,
+                    stepUpMode = result.stepUpMode,
+                    stepUpMaskedEmailTarget = result.maskedEmailTarget,
+                    stepUpMaskedPhoneTarget = result.maskedPhoneTarget,
+                    captchaChallenge = null,
+                )
+            }
+            return
+        }
+        if (result.requiresPhoneBinding) {
+            _state.update {
+                it.copy(
+                    loading = false,
+                    authMode = AuthMode.PhoneBinding,
+                    pendingLoginEmail = email.trim(),
+                    pendingLoginPassword = password,
+                    phoneBindingChallengeToken = result.phoneBindingChallengeToken,
+                    phoneBindingReason = result.phoneBindingReason,
+                    captchaChallenge = null,
+                )
+            }
+            return
+        }
+        if (result.requiresMfaEnrollment || result.requiresDeletionConfirmation) {
+            _state.update { it.copy(loading = false, error = "auth.extraVerificationRequired", captchaChallenge = null) }
+            return
+        }
         if (result.user == null) {
             throw IllegalStateException("auth.extraVerificationRequired")
         }
+        Log.d(logTag, "loginFlow complete, refreshing current user")
         refresh()
     }
 
@@ -163,10 +228,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(loading = true, error = "") }
             runCatching {
                 val result = api.completeMfaLogin(CompleteMfaLoginRequest(_state.value.mfaChallengeToken, code.trim()))
-                if (result.user == null) {
-                    throw IllegalStateException("auth.extraVerificationRequired")
-                }
-                refresh()
+                handleLoginFlowResult(result)
             }.onFailure { error ->
                 _state.update { it.copy(loading = false, error = error.message.orEmpty()) }
             }
@@ -177,6 +239,65 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val token = _state.value.mfaChallengeToken
         if (token.isBlank()) return
         loadCaptcha("mfa_login", "mfa_login", token)
+    }
+
+    fun sendLoginStepUpCode(channel: String) {
+        val token = _state.value.stepUpChallengeToken
+        val normalizedChannel = channel.trim().lowercase()
+        if (token.isBlank() || normalizedChannel !in setOf("email", "sms")) return
+        loadCaptcha("login_step_up", "login_step_up", token, channel = normalizedChannel)
+    }
+
+    fun completeLoginStepUp(emailCode: String, smsCode: String) {
+        val current = _state.value
+        val mode = current.stepUpMode
+        val needsEmail = mode == "email" || mode == "email_and_sms"
+        val needsSms = mode == "sms" || mode == "email_and_sms"
+        if (current.stepUpChallengeToken.isBlank() || (!needsEmail && !needsSms)) return
+        viewModelScope.launch {
+            _state.update { it.copy(loading = true, error = "") }
+            runCatching {
+                val result = api.completeLoginStepUp(
+                    CompleteLoginStepUpRequest(
+                        challengeToken = current.stepUpChallengeToken,
+                        emailOtp = emailCode.trim(),
+                        smsOtp = smsCode.trim(),
+                    )
+                )
+                handleLoginFlowResult(result)
+            }.onFailure { error ->
+                _state.update { it.copy(loading = false, error = error.message.orEmpty()) }
+            }
+        }
+    }
+
+    fun sendPhoneBindingCode(phone: String) {
+        val token = _state.value.phoneBindingChallengeToken
+        val normalizedPhone = phone.trim()
+        if (token.isBlank() || normalizedPhone.isBlank()) return
+        loadCaptcha("phone_binding", "risk_phone_binding", token, phone = normalizedPhone)
+    }
+
+    fun completePhoneBinding(phone: String, code: String) {
+        val current = _state.value
+        val normalizedPhone = phone.trim()
+        val normalizedCode = code.trim()
+        if (current.phoneBindingChallengeToken.isBlank() || normalizedPhone.isBlank() || normalizedCode.isBlank()) return
+        viewModelScope.launch {
+            _state.update { it.copy(loading = true, error = "") }
+            runCatching {
+                val result = api.completePhoneBinding(
+                    CompletePhoneBindingRequest(
+                        challengeToken = current.phoneBindingChallengeToken,
+                        phone = normalizedPhone,
+                        code = normalizedCode,
+                    )
+                )
+                handleLoginFlowResult(result)
+            }.onFailure { error ->
+                _state.update { it.copy(loading = false, error = error.message.orEmpty()) }
+            }
+        }
     }
 
     fun sendRegisterCode(country: String, email: String) {
@@ -247,17 +368,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loadCaptcha(flow: String, purpose: String, target: String, country: String = "", currentPassword: String = "", email: String = "", password: String = "") {
+    fun loadCaptcha(flow: String, purpose: String, target: String, country: String = "", currentPassword: String = "", channel: String = "", phone: String = "", email: String = "", password: String = "") {
         viewModelScope.launch {
             _state.update { it.copy(loading = true, error = "", captchaChallenge = null) }
             runCatching {
-                val precheck = api.captchaPrecheck(CaptchaPrecheckRequest(flow, purpose, target)).data
+                val captchaTarget = captchaTargetFor(flow, purpose, target, channel, phone)
+                val precheck = api.captchaPrecheck(CaptchaPrecheckRequest(flow, purpose, captchaTarget)).data
                 if (!precheck.required) {
                     when (flow to purpose) {
                         "password_login_mfa" to "mfa_login" -> completePasswordLogin(email.ifBlank { target }, password)
                         "mfa_login" to "mfa_login" -> {
                             val result = api.resendMfaLogin(ResendMfaLoginRequest(target))
                             startCodeCooldown(CodeCooldown.MfaLogin, result.cooldownSeconds)
+                            _state.update { it.copy(loading = false, error = "security.twoFactorCodeSent", captchaChallenge = null) }
+                        }
+                        "login_step_up" to "login_step_up" -> {
+                            val result = api.sendLoginStepUpCode(SendLoginStepUpCodeRequest(challengeToken = target, channel = channel))
+                            startCodeCooldown(CodeCooldown.LoginStepUp, result.cooldownSeconds)
+                            _state.update { it.copy(loading = false, error = "security.twoFactorCodeSent", captchaChallenge = null) }
+                        }
+                        "phone_binding" to "risk_phone_binding" -> {
+                            val result = api.sendPhoneBindingCode(PhoneBindingCodeRequest(challengeToken = target, phone = phone.trim()))
+                            startCodeCooldown(CodeCooldown.PhoneBinding, result.cooldownSeconds)
                             _state.update { it.copy(loading = false, error = "security.twoFactorCodeSent", captchaChallenge = null) }
                         }
                         "email_code" to "register" -> {
@@ -284,7 +416,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     return@runCatching
                 }
-                val image = api.captchaImage(CaptchaImageRequest(flow, purpose, target, precheck.challenge, precheck.sign)).data
+                val image = api.captchaImage(CaptchaImageRequest(flow, purpose, captchaTarget, precheck.challenge, precheck.sign)).data
                 _state.update {
                     it.copy(
                         loading = false,
@@ -294,6 +426,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             target = target,
                             country = country,
                             currentPassword = currentPassword,
+                            channel = channel,
+                            phone = phone,
                             email = email,
                             password = password,
                             image = image.image,
@@ -340,6 +474,34 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         )
                         startCodeCooldown(CodeCooldown.MfaLogin, result.cooldownSeconds)
+                        _state.update { it.copy(loading = false, error = "security.twoFactorCodeSent", captchaChallenge = null) }
+                    }
+                    "login_step_up" to "login_step_up" -> {
+                        val result = api.sendLoginStepUpCode(
+                            SendLoginStepUpCodeRequest(
+                                challengeToken = challenge.target,
+                                channel = challenge.channel,
+                                captcha = captchaPayload.captcha,
+                                captchaTicket = captchaPayload.ticket,
+                                captchaChallenge = captchaPayload.challenge,
+                                captchaSign = captchaPayload.sign,
+                            )
+                        )
+                        startCodeCooldown(CodeCooldown.LoginStepUp, result.cooldownSeconds)
+                        _state.update { it.copy(loading = false, error = "security.twoFactorCodeSent", captchaChallenge = null) }
+                    }
+                    "phone_binding" to "risk_phone_binding" -> {
+                        val result = api.sendPhoneBindingCode(
+                            PhoneBindingCodeRequest(
+                                challengeToken = challenge.target,
+                                phone = challenge.phone.trim(),
+                                captcha = captchaPayload.captcha,
+                                captchaTicket = captchaPayload.ticket,
+                                captchaChallenge = captchaPayload.challenge,
+                                captchaSign = captchaPayload.sign,
+                            )
+                        )
+                        startCodeCooldown(CodeCooldown.PhoneBinding, result.cooldownSeconds)
                         _state.update { it.copy(loading = false, error = "security.twoFactorCodeSent", captchaChallenge = null) }
                     }
                     "email_code" to "register" -> {
@@ -415,6 +577,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         CurrentMfa,
         ChangeEmail,
         MfaLogin,
+        LoginStepUp,
+        PhoneBinding,
     }
 
     private fun cooldownTypeFor(flow: String, purpose: String): CodeCooldown? = when (flow to purpose) {
@@ -423,7 +587,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         "email_code" to "change_email" -> CodeCooldown.ChangeEmail
         "current_mfa" to "mfa_login" -> CodeCooldown.CurrentMfa
         "mfa_login" to "mfa_login" -> CodeCooldown.MfaLogin
+        "login_step_up" to "login_step_up" -> CodeCooldown.LoginStepUp
+        "phone_binding" to "risk_phone_binding" -> CodeCooldown.PhoneBinding
         else -> null
+    }
+
+    private fun captchaTargetFor(flow: String, purpose: String, target: String, channel: String, phone: String): String {
+        return when {
+            flow == "login_step_up" && purpose == "login_step_up" -> "${target}:${channel}"
+            flow == "phone_binding" && purpose == "risk_phone_binding" -> "${target}:${phone.trim()}"
+            else -> target
+        }
     }
 
     private fun startCodeCooldown(type: CodeCooldown, seconds: Int) {
@@ -434,6 +608,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             CodeCooldown.CurrentMfa -> { state, value -> state.copy(currentMfaCodeCooldownSeconds = value) }
             CodeCooldown.ChangeEmail -> { state, value -> state.copy(changeEmailCodeCooldownSeconds = value) }
             CodeCooldown.MfaLogin -> { state, value -> state.copy(mfaLoginCodeCooldownSeconds = value) }
+            CodeCooldown.LoginStepUp -> { state, value -> state.copy(loginStepUpCodeCooldownSeconds = value) }
+            CodeCooldown.PhoneBinding -> { state, value -> state.copy(phoneBindingCodeCooldownSeconds = value) }
         }
         val currentJob = when (type) {
             CodeCooldown.Register -> registerCooldownJob
@@ -441,6 +617,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             CodeCooldown.CurrentMfa -> currentMfaCooldownJob
             CodeCooldown.ChangeEmail -> changeEmailCooldownJob
             CodeCooldown.MfaLogin -> mfaLoginCooldownJob
+            CodeCooldown.LoginStepUp -> loginStepUpCooldownJob
+            CodeCooldown.PhoneBinding -> phoneBindingCooldownJob
         }
         currentJob?.cancel()
         val nextJob = viewModelScope.launch {
@@ -455,6 +633,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             CodeCooldown.CurrentMfa -> currentMfaCooldownJob = nextJob
             CodeCooldown.ChangeEmail -> changeEmailCooldownJob = nextJob
             CodeCooldown.MfaLogin -> mfaLoginCooldownJob = nextJob
+            CodeCooldown.LoginStepUp -> loginStepUpCooldownJob = nextJob
+            CodeCooldown.PhoneBinding -> phoneBindingCooldownJob = nextJob
         }
     }
 
@@ -543,9 +723,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 mfaChallengeToken = "",
                 mfaMethod = "",
                 mfaMaskedTarget = "",
+                stepUpChallengeToken = "",
+                stepUpMode = "",
+                stepUpMaskedEmailTarget = "",
+                stepUpMaskedPhoneTarget = "",
+                phoneBindingChallengeToken = "",
+                phoneBindingReason = "",
                 currentMfaCodeCooldownSeconds = 0,
                 changeEmailCodeCooldownSeconds = 0,
                 mfaLoginCodeCooldownSeconds = 0,
+                loginStepUpCodeCooldownSeconds = 0,
+                phoneBindingCodeCooldownSeconds = 0,
             )
         }
     }

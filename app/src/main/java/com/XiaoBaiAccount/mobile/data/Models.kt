@@ -35,7 +35,13 @@ data class LoginResponse(
     @SerialName("mfa_method") val mfaMethod: String = "",
     @SerialName("masked_target") val maskedTarget: String = "",
     @SerialName("requires_step_up_verification") val requiresStepUp: Boolean = false,
+    @SerialName("step_up_challenge_token") val stepUpChallengeToken: String = "",
+    @SerialName("step_up_mode") val stepUpMode: String = "",
+    @SerialName("masked_email_target") val maskedEmailTarget: String = "",
+    @SerialName("masked_phone_target") val maskedPhoneTarget: String = "",
     @SerialName("requires_phone_binding") val requiresPhoneBinding: Boolean = false,
+    @SerialName("phone_binding_challenge_token") val phoneBindingChallengeToken: String = "",
+    @SerialName("phone_binding_reason") val phoneBindingReason: String = "",
     @SerialName("requires_mfa_enrollment_setup") val requiresMfaEnrollment: Boolean = false,
     @SerialName("requires_deletion_confirmation") val requiresDeletionConfirmation: Boolean = false
 )
@@ -67,6 +73,44 @@ data class ResendMfaLoginRequest(
     @SerialName("captcha_ticket") val captchaTicket: String = "",
     @SerialName("captcha_challenge") val captchaChallenge: String = "",
     @SerialName("captcha_sign") val captchaSign: String = ""
+)
+
+@Serializable
+data class SendLoginStepUpCodeRequest(
+    @SerialName("challenge_token") val challengeToken: String,
+    val channel: String,
+    val captcha: String = "",
+    @SerialName("captcha_ticket") val captchaTicket: String = "",
+    @SerialName("captcha_challenge") val captchaChallenge: String = "",
+    @SerialName("captcha_sign") val captchaSign: String = ""
+)
+
+@Serializable
+data class CompleteLoginStepUpRequest(
+    @SerialName("challenge_token") val challengeToken: String,
+    @SerialName("email_otp") val emailOtp: String = "",
+    @SerialName("sms_otp") val smsOtp: String = "",
+    @SerialName("device_key_id") val deviceKeyId: String = "",
+    @SerialName("device_public_key") val devicePublicKey: String = ""
+)
+
+@Serializable
+data class PhoneBindingCodeRequest(
+    @SerialName("challenge_token") val challengeToken: String,
+    val phone: String,
+    val captcha: String = "",
+    @SerialName("captcha_ticket") val captchaTicket: String = "",
+    @SerialName("captcha_challenge") val captchaChallenge: String = "",
+    @SerialName("captcha_sign") val captchaSign: String = ""
+)
+
+@Serializable
+data class CompletePhoneBindingRequest(
+    @SerialName("challenge_token") val challengeToken: String,
+    val phone: String,
+    val code: String,
+    @SerialName("device_key_id") val deviceKeyId: String = "",
+    @SerialName("device_public_key") val devicePublicKey: String = ""
 )
 
 @Serializable

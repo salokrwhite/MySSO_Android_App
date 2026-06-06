@@ -22,9 +22,9 @@ object AppHardening {
         }
     }
 
-    private fun certificateSha256Digests(application: Application, packageName: String): Array<String> {
+    internal fun certificateSha256Digests(context: android.content.Context, packageName: String): Array<String> {
         return runCatching {
-            val packageManager = application.packageManager
+            val packageManager = context.packageManager
             val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 val info = packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
                 val signingInfo = info.signingInfo
@@ -48,13 +48,13 @@ object AppHardening {
         }
     }
 
-    private fun installerPackageName(application: Application, packageName: String): String {
+    internal fun installerPackageName(context: android.content.Context, packageName: String): String {
         return runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                application.packageManager.getInstallSourceInfo(packageName).installingPackageName.orEmpty()
+                context.packageManager.getInstallSourceInfo(packageName).installingPackageName.orEmpty()
             } else {
                 @Suppress("DEPRECATION")
-                application.packageManager.getInstallerPackageName(packageName).orEmpty()
+                context.packageManager.getInstallerPackageName(packageName).orEmpty()
             }
         }.getOrElse { "" }
     }

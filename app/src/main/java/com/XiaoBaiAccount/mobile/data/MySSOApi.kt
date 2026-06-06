@@ -1,12 +1,15 @@
 package com.XiaoBaiAccount.mobile.data
 
+import android.util.Log
 import com.XiaoBaiAccount.mobile.BuildConfig
+import com.XiaoBaiAccount.mobile.risk.RiskHeaderInterceptor
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -19,11 +22,13 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 class MySSOApi(private val store: SecureSessionStore) {
+    private val logTag = "MySSOApi"
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val mediaType = "application/json; charset=utf-8".toMediaType()
     private val cookieJar = SessionCookieJar(store)
     private val client = OkHttpClient.Builder()
         .cookieJar(cookieJar)
+        .addInterceptor(RiskHeaderInterceptor(store.appContext))
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .apply {
@@ -41,6 +46,10 @@ class MySSOApi(private val store: SecureSessionStore) {
     suspend fun login(request: PasswordLoginRequest): LoginResponse = post("/auth/login", request.withDeviceBinding())
     suspend fun completeMfaLogin(request: CompleteMfaLoginRequest): LoginResponse = post("/auth/login-mfa", request.withDeviceBinding())
     suspend fun resendMfaLogin(request: ResendMfaLoginRequest): EmailCodeResponse = post("/auth/login-mfa/resend", request)
+    suspend fun sendLoginStepUpCode(request: SendLoginStepUpCodeRequest): EmailCodeResponse = post("/auth/login-step-up/code", request)
+    suspend fun completeLoginStepUp(request: CompleteLoginStepUpRequest): LoginResponse = post("/auth/login-step-up/complete", request.withDeviceBinding())
+    suspend fun sendPhoneBindingCode(request: PhoneBindingCodeRequest): EmailCodeResponse = post("/auth/phone-binding/code", request)
+    suspend fun completePhoneBinding(request: CompletePhoneBindingRequest): LoginResponse = post("/auth/phone-binding/complete", request.withDeviceBinding())
     suspend fun register(request: RegisterRequest): LoginResponse = post("/auth/register", request.withDeviceBinding())
     suspend fun resetPassword(request: ResetPasswordRequest) {
         postRaw("/auth/reset-password", json.encodeToString(request))
@@ -86,9 +95,16 @@ class MySSOApi(private val store: SecureSessionStore) {
                 "POST" -> builder.post(requestBody ?: "{}".toRequestBody(mediaType))
                 "PUT" -> builder.put(requestBody ?: "{}".toRequestBody(mediaType))
             }
-            signSessionRequest(builder, method, path, body)
+            signSessionRequest(builder, method, url, body)
             val response = client.newCall(builder.build()).execute()
+            saveSessionCookieFromHeaders(response.headers("Set-Cookie"))
             val text = response.body.string()
+            if (BuildConfig.DEBUG) {
+                Log.d(
+                    logTag,
+                    "$method $path -> ${response.code}, setSessionCookie=${response.headers("Set-Cookie").any { it.startsWith("mysso_session=", ignoreCase = true) }}, hasSession=${store.sessionCookie.isNotBlank()}"
+                )
+            }
             if (!response.isSuccessful) {
                 val error = runCatching { json.decodeFromString<ApiErrorEnvelope>(text) }.getOrNull()
                 throw ApiException(
@@ -102,12 +118,33 @@ class MySSOApi(private val store: SecureSessionStore) {
         }
     }
 
+    private fun saveSessionCookieFromHeaders(headers: List<String>) {
+        val raw = headers.firstOrNull { it.startsWith("mysso_session=", ignoreCase = true) } ?: return
+        val pair = raw.substringBefore(";").trim()
+        val value = pair.substringAfter("=", missingDelimiterValue = "")
+        if (value.isBlank()) {
+            store.clearSession()
+        } else {
+            store.sessionCookie = pair
+        }
+    }
+
     private fun PasswordLoginRequest.withDeviceBinding() = copy(
         deviceKeyId = store.deviceKeyStore.keyId,
         devicePublicKey = store.deviceKeyStore.publicKeyBase64()
     )
 
     private fun CompleteMfaLoginRequest.withDeviceBinding() = copy(
+        deviceKeyId = store.deviceKeyStore.keyId,
+        devicePublicKey = store.deviceKeyStore.publicKeyBase64()
+    )
+
+    private fun CompleteLoginStepUpRequest.withDeviceBinding() = copy(
+        deviceKeyId = store.deviceKeyStore.keyId,
+        devicePublicKey = store.deviceKeyStore.publicKeyBase64()
+    )
+
+    private fun CompletePhoneBindingRequest.withDeviceBinding() = copy(
         deviceKeyId = store.deviceKeyStore.keyId,
         devicePublicKey = store.deviceKeyStore.publicKeyBase64()
     )
@@ -122,15 +159,23 @@ class MySSOApi(private val store: SecureSessionStore) {
         devicePublicKey = store.deviceKeyStore.publicKeyBase64()
     )
 
-    private fun signSessionRequest(builder: Request.Builder, method: String, path: String, body: String?) {
+    private fun signSessionRequest(builder: Request.Builder, method: String, url: String, body: String?) {
         if (store.sessionCookie.isBlank()) return
+        val requestURL = url.toHttpUrl()
+        val requestURI = buildString {
+            append(requestURL.encodedPath)
+            requestURL.encodedQuery?.let {
+                append('?')
+                append(it)
+            }
+        }
         val bodyBytes = (body ?: "").toByteArray(Charsets.UTF_8)
         val bodyHash = MessageDigest.getInstance("SHA-256").digest(bodyBytes).toHex()
         val timestamp = Instant.now().toString()
         val nonce = UUID.randomUUID().toString()
         val payload = listOf(
             method.uppercase(),
-            path,
+            requestURI,
             timestamp,
             nonce,
             bodyHash
@@ -172,6 +217,9 @@ private class SessionCookieJar(private val store: SecureSessionStore) : CookieJa
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
         cookies.firstOrNull { it.name == "mysso_session" }?.let {
             store.sessionCookie = "${it.name}=${it.value}"
+            if (BuildConfig.DEBUG) {
+                Log.d("MySSOApi", "CookieJar saved mysso_session for ${url.host}")
+            }
         }
     }
 
