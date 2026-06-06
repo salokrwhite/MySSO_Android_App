@@ -1,0 +1,38 @@
+# Gradle / Android build output
+.gradle/
+.kotlin/
+build/
+*/build/
+captures/
+outputs/
+
+# Android Studio / IntelliJ IDEA
+.idea/
+*.iml
+*.ipr
+*.iws
+
+# Local machine configuration
+local.properties
+
+# Signing keys and release credentials
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pem
+
+# Native build output
+.cxx/
+*/.cxx/
+
+# Generated / packaged copies
+app/bin/
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
+

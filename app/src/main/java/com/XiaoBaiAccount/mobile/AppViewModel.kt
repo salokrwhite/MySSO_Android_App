@@ -1,0 +1,628 @@
+package com.XiaoBaiAccount.mobile
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.XiaoBaiAccount.mobile.data.*
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class AppState(
+    val loading: Boolean = false,
+    val error: String = "",
+    val settings: PublicSettings = PublicSettings(),
+    val user: User? = null,
+    val consents: List<Consent> = emptyList(),
+    val qrPayload: QrPayload? = null,
+    val qrMessage: String = "",
+    val captchaChallenge: CaptchaUiChallenge? = null,
+    val authMode: AuthMode = AuthMode.Login,
+    val pendingLoginEmail: String = "",
+    val pendingLoginPassword: String = "",
+    val mfaChallengeToken: String = "",
+    val mfaMethod: String = "",
+    val mfaMaskedTarget: String = "",
+    val registerCodeCooldownSeconds: Int = 0,
+    val resetPasswordCodeCooldownSeconds: Int = 0,
+    val currentMfaCodeCooldownSeconds: Int = 0,
+    val changeEmailCodeCooldownSeconds: Int = 0,
+    val mfaLoginCodeCooldownSeconds: Int = 0,
+)
+
+enum class AuthMode {
+    Login,
+    Register,
+    ForgotPassword,
+    MfaLogin,
+}
+
+data class CaptchaUiChallenge(
+    val flow: String,
+    val purpose: String,
+    val target: String,
+    val country: String = "",
+    val currentPassword: String = "",
+    val email: String = "",
+    val password: String = "",
+    val image: String,
+    val ticket: String,
+    val challenge: String,
+    val sign: String
+)
+
+class AppViewModel(application: Application) : AndroidViewModel(application) {
+    private val store = SecureSessionStore(application)
+    private val api = MySSOApi(store)
+    private val _state = MutableStateFlow(AppState())
+    val state: StateFlow<AppState> = _state
+    private var registerCooldownJob: Job? = null
+    private var resetPasswordCooldownJob: Job? = null
+    private var currentMfaCooldownJob: Job? = null
+    private var changeEmailCooldownJob: Job? = null
+    private var mfaLoginCooldownJob: Job? = null
+
+    init {
+        refresh()
+    }
+
+    fun refresh() {
+        viewModelScope.launch {
+            _state.update { it.copy(loading = true, error = "") }
+            runCatching {
+                val settings = api.publicSettings().data
+                val me = runCatching { api.me().user }.getOrNull()
+                val consents = if (me != null) runCatching { api.consents().items }.getOrDefault(emptyList()) else emptyList()
+                _state.update { it.copy(settings = settings, user = me, consents = consents, loading = false) }
+            }.onFailure { error ->
+                _state.update { it.copy(loading = false, error = error.message.orEmpty()) }
+            }
+        }
+    }
+
+    fun setAuthMode(mode: AuthMode) {
+        _state.update { it.copy(authMode = mode, error = "") }
+    }
+
+    fun clearMessage() {
+        _state.update { it.copy(error = "") }
+    }
+
+    fun backToLogin() {
+        _state.update {
+            it.copy(
+                authMode = AuthMode.Login,
+                error = "",
+                pendingLoginEmail = "",
+                pendingLoginPassword = "",
+                mfaChallengeToken = "",
+                mfaMethod = "",
+                mfaMaskedTarget = "",
+            )
+        }
+    }
+
+    fun login(email: String, password: String) {
+        viewModelScope.launch {
+            _state.update { it.copy(loading = true, error = "", captchaChallenge = null) }
+            runCatching {
+                completePasswordLogin(email.trim(), password)
+            }.onFailure { error ->
+                if (error is ApiException && error.captchaRequired) {
+                    loadCaptcha(
+                        flow = "password_login_mfa",
+                        purpose = "mfa_login",
+                        target = email.trim(),
+                        email = email.trim(),
+                        password = password,
+                    )
+                    return@onFailure
+                }
+                _state.update { it.copy(loading = false, error = error.message.orEmpty()) }
+            }
+        }
+    }
+
+    private suspend fun completePasswordLogin(email: String, password: String, captchaPayload: CaptchaPayload = CaptchaPayload()) {
+        val result = api.login(
+            PasswordLoginRequest(
+                email = email.trim(),
+                password = password,
+                captcha = captchaPayload.captcha,
+                captchaTicket = captchaPayload.ticket,
+                captchaChallenge = captchaPayload.challenge,
+                captchaSign = captchaPayload.sign,
+            )
+        )
+        if (result.requiresMfa) {
+            _state.update {
+                it.copy(
+                    loading = false,
+                    authMode = AuthMode.MfaLogin,
+                    pendingLoginEmail = email.trim(),
+                    pendingLoginPassword = password,
+                    mfaChallengeToken = result.challengeToken,
+                    mfaMethod = result.mfaMethod,
+                    mfaMaskedTarget = result.maskedTarget,
+                    captchaChallenge = null,
+                )
+            }
+            return
+        }
+        if (result.user == null) {
+            throw IllegalStateException("auth.extraVerificationRequired")
+        }
+        refresh()
+    }
+
+    fun completeMfaLogin(code: String) {
+        viewModelScope.launch {
+            _state.update { it.copy(loading = true, error = "") }
+            runCatching {
+                val result = api.completeMfaLogin(CompleteMfaLoginRequest(_state.value.mfaChallengeToken, code.trim()))
+                if (result.user == null) {
+                    throw IllegalStateException("auth.extraVerificationRequired")
+                }
+                refresh()
+            }.onFailure { error ->
+                _state.update { it.copy(loading = false, error = error.message.orEmpty()) }
+            }
+        }
+    }
+
+    fun resendMfaLoginCode() {
+        val token = _state.value.mfaChallengeToken
+        if (token.isBlank()) return
+        loadCaptcha("mfa_login", "mfa_login", token)
+    }
+
+    fun sendRegisterCode(country: String, email: String) {
+        loadCaptcha("email_code", "register", email.trim(), country = country.trim().uppercase())
+    }
+
+    fun register(country: String, email: String, code: String, password: String) {
+        viewModelScope.launch {
+            _state.update { it.copy(loading = true, error = "") }
+            runCatching {
+                val result = api.register(RegisterRequest(country = country.trim().uppercase(), email = email.trim(), code = code.trim(), password = password))
+                if (result.user == null) {
+                    throw IllegalStateException("auth.extraVerificationRequired")
+                }
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        authMode = AuthMode.Login,
+                        error = "auth.registerSuccess",
+                        captchaChallenge = null,
+                        registerCodeCooldownSeconds = 0,
+                    )
+                }
+            }.onFailure { error ->
+                _state.update { it.copy(loading = false, error = error.message.orEmpty()) }
+            }
+        }
+    }
+
+    fun sendResetPasswordCode(email: String) {
+        loadCaptcha("email_code", "reset_password", email.trim())
+    }
+
+    fun resetPassword(email: String, code: String, newPassword: String) {
+        viewModelScope.launch {
+            _state.update { it.copy(loading = true, error = "") }
+            runCatching {
+                api.resetPassword(ResetPasswordRequest(email.trim(), code.trim(), newPassword))
+                _state.update { it.copy(loading = false, authMode = AuthMode.Login, error = "security.passwordUpdated") }
+            }.onFailure { error ->
+                _state.update { it.copy(loading = false, error = error.message.orEmpty()) }
+            }
+        }
+    }
+
+    fun logout() {
+        viewModelScope.launch {
+            runCatching { api.logout() }
+            _state.update { it.copy(user = null, consents = emptyList(), qrPayload = null, qrMessage = "") }
+        }
+    }
+
+    fun updateProfile(displayName: String, gender: String, preferredLocale: String) {
+        viewModelScope.launch {
+            _state.update { it.copy(loading = true, error = "") }
+            runCatching {
+                val result = api.updateProfile(
+                    UpdateProfileRequest(
+                        displayName = displayName.trim(),
+                        gender = gender.trim(),
+                        preferredLocale = preferredLocale.trim(),
+                    )
+                )
+                _state.update { it.copy(user = result.user, loading = false) }
+            }.onFailure { error ->
+                _state.update { it.copy(loading = false, error = error.message.orEmpty()) }
+            }
+        }
+    }
+
+    fun loadCaptcha(flow: String, purpose: String, target: String, country: String = "", currentPassword: String = "", email: String = "", password: String = "") {
+        viewModelScope.launch {
+            _state.update { it.copy(loading = true, error = "", captchaChallenge = null) }
+            runCatching {
+                val precheck = api.captchaPrecheck(CaptchaPrecheckRequest(flow, purpose, target)).data
+                if (!precheck.required) {
+                    when (flow to purpose) {
+                        "password_login_mfa" to "mfa_login" -> completePasswordLogin(email.ifBlank { target }, password)
+                        "mfa_login" to "mfa_login" -> {
+                            val result = api.resendMfaLogin(ResendMfaLoginRequest(target))
+                            startCodeCooldown(CodeCooldown.MfaLogin, result.cooldownSeconds)
+                            _state.update { it.copy(loading = false, error = "security.twoFactorCodeSent", captchaChallenge = null) }
+                        }
+                        "email_code" to "register" -> {
+                            val result = api.sendEmailCode(EmailCodeRequest(email = target.trim(), purpose = "register", country = country.ifBlank { "CN" }))
+                            startCodeCooldown(CodeCooldown.Register, result.cooldownSeconds)
+                            _state.update { it.copy(loading = false, error = "security.emailCodeSent", captchaChallenge = null) }
+                        }
+                        "email_code" to "reset_password" -> {
+                            val result = api.sendEmailCode(EmailCodeRequest(email = target.trim(), purpose = "reset_password"))
+                            startCodeCooldown(CodeCooldown.ResetPassword, result.cooldownSeconds)
+                            _state.update { it.copy(loading = false, error = "security.emailCodeSent", captchaChallenge = null) }
+                        }
+                        "email_code" to "change_email" -> {
+                            val result = api.sendEmailCode(EmailCodeRequest(email = target.trim(), purpose = "change_email"))
+                            startCodeCooldown(CodeCooldown.ChangeEmail, result.cooldownSeconds)
+                            _state.update { it.copy(loading = false, error = "security.emailCodeSent", captchaChallenge = null) }
+                        }
+                        "current_mfa" to "mfa_login" -> {
+                            val result = api.sendCurrentMfaCode(CurrentMfaCodeRequest(currentPassword))
+                            startCodeCooldown(CodeCooldown.CurrentMfa, result.cooldownSeconds)
+                            _state.update { it.copy(loading = false, error = "security.twoFactorCodeSent", captchaChallenge = null) }
+                        }
+                        else -> _state.update { it.copy(loading = false, captchaChallenge = null) }
+                    }
+                    return@runCatching
+                }
+                val image = api.captchaImage(CaptchaImageRequest(flow, purpose, target, precheck.challenge, precheck.sign)).data
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        captchaChallenge = CaptchaUiChallenge(
+                            flow = flow,
+                            purpose = purpose,
+                            target = target,
+                            country = country,
+                            currentPassword = currentPassword,
+                            email = email,
+                            password = password,
+                            image = image.image,
+                            ticket = image.ticket,
+                            challenge = precheck.challenge,
+                            sign = precheck.sign,
+                        )
+                    )
+                }
+            }.onFailure { error ->
+                if (error is ApiException && error.retryAfterSeconds > 0) {
+                    cooldownTypeFor(flow, purpose)?.let { startCodeCooldown(it, error.retryAfterSeconds) }
+                }
+                _state.update { it.copy(loading = false, error = error.message.orEmpty(), captchaChallenge = null) }
+            }
+        }
+    }
+
+    fun clearCaptcha() {
+        _state.update { it.copy(captchaChallenge = null) }
+    }
+
+    fun submitCaptcha(captchaPayload: CaptchaPayload) {
+        val challenge = _state.value.captchaChallenge ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(loading = true, error = "") }
+            runCatching {
+                when (challenge.flow to challenge.purpose) {
+                    "password_login_mfa" to "mfa_login" -> {
+                        completePasswordLogin(
+                            email = challenge.email.ifBlank { challenge.target },
+                            password = challenge.password,
+                            captchaPayload = captchaPayload,
+                        )
+                    }
+                    "mfa_login" to "mfa_login" -> {
+                        val result = api.resendMfaLogin(
+                            ResendMfaLoginRequest(
+                                challengeToken = challenge.target,
+                                captcha = captchaPayload.captcha,
+                                captchaTicket = captchaPayload.ticket,
+                                captchaChallenge = captchaPayload.challenge,
+                                captchaSign = captchaPayload.sign,
+                            )
+                        )
+                        startCodeCooldown(CodeCooldown.MfaLogin, result.cooldownSeconds)
+                        _state.update { it.copy(loading = false, error = "security.twoFactorCodeSent", captchaChallenge = null) }
+                    }
+                    "email_code" to "register" -> {
+                        val result = api.sendEmailCode(
+                            EmailCodeRequest(
+                                email = challenge.target.trim(),
+                                purpose = "register",
+                                country = challenge.country.ifBlank { "CN" },
+                                captcha = captchaPayload.captcha,
+                                captchaTicket = captchaPayload.ticket,
+                                captchaChallenge = captchaPayload.challenge,
+                                captchaSign = captchaPayload.sign,
+                            )
+                        )
+                        startCodeCooldown(CodeCooldown.Register, result.cooldownSeconds)
+                        _state.update { it.copy(loading = false, error = "security.emailCodeSent", captchaChallenge = null) }
+                    }
+                    "email_code" to "reset_password" -> {
+                        val result = api.sendEmailCode(
+                            EmailCodeRequest(
+                                email = challenge.target.trim(),
+                                purpose = "reset_password",
+                                captcha = captchaPayload.captcha,
+                                captchaTicket = captchaPayload.ticket,
+                                captchaChallenge = captchaPayload.challenge,
+                                captchaSign = captchaPayload.sign,
+                            )
+                        )
+                        startCodeCooldown(CodeCooldown.ResetPassword, result.cooldownSeconds)
+                        _state.update { it.copy(loading = false, error = "security.emailCodeSent", captchaChallenge = null) }
+                    }
+                    "email_code" to "change_email" -> {
+                        val result = api.sendEmailCode(
+                            EmailCodeRequest(
+                                email = challenge.target.trim(),
+                                purpose = "change_email",
+                                captcha = captchaPayload.captcha,
+                                captchaTicket = captchaPayload.ticket,
+                                captchaChallenge = captchaPayload.challenge,
+                                captchaSign = captchaPayload.sign,
+                            )
+                        )
+                        startCodeCooldown(CodeCooldown.ChangeEmail, result.cooldownSeconds)
+                        _state.update { it.copy(loading = false, error = "security.emailCodeSent", captchaChallenge = null) }
+                    }
+                    "current_mfa" to "mfa_login" -> {
+                        val result = api.sendCurrentMfaCode(
+                            CurrentMfaCodeRequest(
+                                currentPassword = challenge.currentPassword,
+                                captcha = captchaPayload.captcha,
+                                captchaTicket = captchaPayload.ticket,
+                                captchaChallenge = captchaPayload.challenge,
+                                captchaSign = captchaPayload.sign,
+                            )
+                        )
+                        startCodeCooldown(CodeCooldown.CurrentMfa, result.cooldownSeconds)
+                        _state.update { it.copy(loading = false, error = "security.twoFactorCodeSent", captchaChallenge = null) }
+                    }
+                    else -> _state.update { it.copy(loading = false, captchaChallenge = null) }
+                }
+            }.onFailure { error ->
+                if (error is ApiException && error.retryAfterSeconds > 0) {
+                    cooldownTypeFor(challenge.flow, challenge.purpose)?.let { startCodeCooldown(it, error.retryAfterSeconds) }
+                }
+                _state.update { it.copy(loading = false, error = error.message.orEmpty(), captchaChallenge = null) }
+            }
+        }
+    }
+
+    private enum class CodeCooldown {
+        Register,
+        ResetPassword,
+        CurrentMfa,
+        ChangeEmail,
+        MfaLogin,
+    }
+
+    private fun cooldownTypeFor(flow: String, purpose: String): CodeCooldown? = when (flow to purpose) {
+        "email_code" to "register" -> CodeCooldown.Register
+        "email_code" to "reset_password" -> CodeCooldown.ResetPassword
+        "email_code" to "change_email" -> CodeCooldown.ChangeEmail
+        "current_mfa" to "mfa_login" -> CodeCooldown.CurrentMfa
+        "mfa_login" to "mfa_login" -> CodeCooldown.MfaLogin
+        else -> null
+    }
+
+    private fun startCodeCooldown(type: CodeCooldown, seconds: Int) {
+        val totalSeconds = maxOf(seconds, 60)
+        val updateSeconds: (AppState, Int) -> AppState = when (type) {
+            CodeCooldown.Register -> { state, value -> state.copy(registerCodeCooldownSeconds = value) }
+            CodeCooldown.ResetPassword -> { state, value -> state.copy(resetPasswordCodeCooldownSeconds = value) }
+            CodeCooldown.CurrentMfa -> { state, value -> state.copy(currentMfaCodeCooldownSeconds = value) }
+            CodeCooldown.ChangeEmail -> { state, value -> state.copy(changeEmailCodeCooldownSeconds = value) }
+            CodeCooldown.MfaLogin -> { state, value -> state.copy(mfaLoginCodeCooldownSeconds = value) }
+        }
+        val currentJob = when (type) {
+            CodeCooldown.Register -> registerCooldownJob
+            CodeCooldown.ResetPassword -> resetPasswordCooldownJob
+            CodeCooldown.CurrentMfa -> currentMfaCooldownJob
+            CodeCooldown.ChangeEmail -> changeEmailCooldownJob
+            CodeCooldown.MfaLogin -> mfaLoginCooldownJob
+        }
+        currentJob?.cancel()
+        val nextJob = viewModelScope.launch {
+            for (remaining in totalSeconds downTo 0) {
+                _state.update { updateSeconds(it, remaining) }
+                if (remaining > 0) delay(1000)
+            }
+        }
+        when (type) {
+            CodeCooldown.Register -> registerCooldownJob = nextJob
+            CodeCooldown.ResetPassword -> resetPasswordCooldownJob = nextJob
+            CodeCooldown.CurrentMfa -> currentMfaCooldownJob = nextJob
+            CodeCooldown.ChangeEmail -> changeEmailCooldownJob = nextJob
+            CodeCooldown.MfaLogin -> mfaLoginCooldownJob = nextJob
+        }
+    }
+
+    fun sendChangeEmailCode(email: String, captchaPayload: CaptchaPayload = CaptchaPayload()) {
+        viewModelScope.launch {
+            _state.update { it.copy(loading = true, error = "") }
+            runCatching {
+                val result = api.sendEmailCode(
+                    EmailCodeRequest(
+                        email = email.trim(),
+                        purpose = "change_email",
+                        captcha = captchaPayload.captcha,
+                        captchaTicket = captchaPayload.ticket,
+                        captchaChallenge = captchaPayload.challenge,
+                        captchaSign = captchaPayload.sign,
+                    )
+                )
+                startCodeCooldown(CodeCooldown.ChangeEmail, result.cooldownSeconds)
+                _state.update { it.copy(loading = false, error = "security.emailCodeSent", captchaChallenge = null) }
+            }.onFailure { error ->
+                if (error is ApiException && error.retryAfterSeconds > 0) {
+                    startCodeCooldown(CodeCooldown.ChangeEmail, error.retryAfterSeconds)
+                }
+                _state.update { it.copy(loading = false, error = error.message.orEmpty()) }
+            }
+        }
+    }
+
+    fun updateEmail(email: String, code: String, currentPassword: String) {
+        viewModelScope.launch {
+            _state.update { it.copy(loading = true, error = "") }
+            runCatching {
+                api.updateProfile(
+                    UpdateProfileRequest(
+                        email = email.trim(),
+                        code = code.trim(),
+                        currentPassword = currentPassword,
+                    )
+                )
+                signOutAfterSecurityChange("security.emailUpdated")
+            }.onFailure { error ->
+                _state.update { it.copy(loading = false, error = error.message.orEmpty()) }
+            }
+        }
+    }
+
+    fun updatePassword(currentPassword: String, newPassword: String) {
+        viewModelScope.launch {
+            _state.update { it.copy(loading = true, error = "") }
+            runCatching {
+                api.updatePassword(UpdatePasswordRequest(currentPassword, newPassword))
+                signOutAfterSecurityChange("security.passwordUpdated")
+            }.onFailure { error ->
+                _state.update { it.copy(loading = false, error = error.message.orEmpty()) }
+            }
+        }
+    }
+
+    fun updateMfa(enabled: Boolean, method: String, currentPassword: String, currentMfaCode: String) {
+        viewModelScope.launch {
+            _state.update { it.copy(loading = true, error = "") }
+            runCatching {
+                api.updateMfa(UpdateMfaRequest(enabled, method, currentPassword, currentMfaCode))
+                signOutAfterSecurityChange("security.mfaUpdated")
+            }.onFailure { error ->
+                _state.update { it.copy(loading = false, error = error.message.orEmpty()) }
+            }
+        }
+    }
+
+    private suspend fun signOutAfterSecurityChange(message: String) {
+        runCatching { api.logout() }
+        store.clearSession()
+        _state.update {
+            it.copy(
+                loading = false,
+                error = message,
+                user = null,
+                consents = emptyList(),
+                qrPayload = null,
+                qrMessage = "",
+                authMode = AuthMode.Login,
+                captchaChallenge = null,
+                pendingLoginEmail = "",
+                pendingLoginPassword = "",
+                mfaChallengeToken = "",
+                mfaMethod = "",
+                mfaMaskedTarget = "",
+                currentMfaCodeCooldownSeconds = 0,
+                changeEmailCodeCooldownSeconds = 0,
+                mfaLoginCodeCooldownSeconds = 0,
+            )
+        }
+    }
+
+    fun sendCurrentMfaCode(currentPassword: String, captchaPayload: CaptchaPayload = CaptchaPayload()) {
+        viewModelScope.launch {
+            _state.update { it.copy(loading = true, error = "") }
+            runCatching {
+                val result = api.sendCurrentMfaCode(
+                    CurrentMfaCodeRequest(
+                        currentPassword = currentPassword,
+                        captcha = captchaPayload.captcha,
+                        captchaTicket = captchaPayload.ticket,
+                        captchaChallenge = captchaPayload.challenge,
+                        captchaSign = captchaPayload.sign,
+                    )
+                )
+                startCodeCooldown(CodeCooldown.CurrentMfa, result.cooldownSeconds)
+                _state.update { it.copy(loading = false, error = "security.twoFactorCodeSent", captchaChallenge = null) }
+            }.onFailure { error ->
+                if (error is ApiException && error.retryAfterSeconds > 0) {
+                    startCodeCooldown(CodeCooldown.CurrentMfa, error.retryAfterSeconds)
+                }
+                _state.update { it.copy(loading = false, error = error.message.orEmpty()) }
+            }
+        }
+    }
+
+    fun revokeConsent(id: String) {
+        viewModelScope.launch {
+            runCatching { api.revokeConsent(id) }
+            refresh()
+        }
+    }
+
+    fun onQrScanned(raw: String) {
+        val payload = api.decodeQrPayload(raw)
+        if (payload.type != "mysso_qr_login" || payload.scanToken.isBlank()) {
+            _state.update { it.copy(error = "qr.invalid") }
+            return
+        }
+        if (normalizeApiBase(payload.apiBase) != normalizeApiBase(store.apiBase)) {
+            _state.update { it.copy(error = "qr.otherServer") }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(qrPayload = payload, qrMessage = "qr.notifyingWeb", error = "") }
+            runCatching {
+                api.scanQr(payload.scanToken)
+                _state.update { it.copy(qrMessage = "qr.scannedConfirm") }
+            }.onFailure { error ->
+                _state.update { it.copy(qrPayload = null, qrMessage = "", error = error.message.orEmpty()) }
+            }
+        }
+    }
+
+    fun confirmQr(confirm: Boolean) {
+        val payload = _state.value.qrPayload ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(loading = true, error = "") }
+            runCatching {
+                val result = api.confirmQr(payload.scanToken, confirm)
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        qrPayload = null,
+                        qrMessage = if (result.status == "confirmed") "qr.webSignInConfirmed" else "qr.webSignInCanceled"
+                    )
+                }
+            }.onFailure { error ->
+                _state.update { it.copy(loading = false, error = error.message.orEmpty()) }
+            }
+        }
+    }
+
+    private fun normalizeApiBase(value: String): String {
+        val trimmed = value.trim().trimEnd('/')
+        return if (trimmed.endsWith("/api")) trimmed else "$trimmed/api"
+    }
+}
