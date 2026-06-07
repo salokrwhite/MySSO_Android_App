@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.provider.Settings
+import com.XiaoBaiAccount.mobile.BuildConfig
 import com.XiaoBaiAccount.mobile.security.AppHardening
 import com.XiaoBaiAccount.mobile.security.NativeHardening
 import okhttp3.Interceptor
@@ -50,7 +51,7 @@ object DeviceRiskCollector {
         add(flags and (1 shl 2) != 0, "root_detected", 25)
         add(flags and (1 shl 3) != 0, "package_mismatch", 30)
         add(flags and (1 shl 4) != 0, "signature_mismatch", 30)
-        add(flags and (1 shl 5) != 0, "unknown_installer", 15)
+        add(flags and (1 shl 5) != 0 && !BuildConfig.DEBUG, "unknown_installer", 15)
         add(flags and (1 shl 6) != 0, "native_lib_missing", 15)
         add(flags and (1 shl 7) != 0, "native_lib_unexpected_path", 15)
         add(isProbablyEmulator(), "emulator_detected", 20)

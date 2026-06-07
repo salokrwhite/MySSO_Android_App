@@ -8,6 +8,7 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -23,12 +24,15 @@ import com.XiaoBaiAccount.mobile.ui.login.LoginScreen
 import com.XiaoBaiAccount.mobile.ui.profile.ProfileEditDialog
 import com.XiaoBaiAccount.mobile.ui.profile.ProfileOption
 import com.XiaoBaiAccount.mobile.ui.profile.ProfileOptionList
+import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+private const val MESSAGE_AUTO_DISMISS_MILLIS = 3_000L
 
 @Composable
 fun AccountShell(
@@ -43,6 +47,12 @@ fun AccountShell(
     val currentLocale = currentAppLocale()
     var showLanguageDialog by remember { mutableStateOf(false) }
     var pendingGuestLocale by remember(currentLocale) { mutableStateOf(currentLocale) }
+    LaunchedEffect(state.error) {
+        if (state.error.isNotBlank()) {
+            delay(MESSAGE_AUTO_DISMISS_MILLIS)
+            vm.clearMessage()
+        }
+    }
     val siteName = if (isCurrentChineseLocale()) {
         state.settings.siteName
     } else {

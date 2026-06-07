@@ -20,11 +20,8 @@ val hasReleaseKeystore = keystorePropertiesFile.exists()
 
 fun ByteArray.toHex(): String = joinToString("") { "%02X".format(it) }
 
-fun releaseCertificateSha256(): String {
-    if (!hasReleaseKeystore) return ""
-    val storeFile = rootProject.file(keystoreProperties["storeFile"] as String)
-    val storePassword = (keystoreProperties["storePassword"] as String).toCharArray()
-    val keyAlias = keystoreProperties["keyAlias"] as String
+fun certificateSha256(storeFile: java.io.File, storePassword: CharArray, keyAlias: String): String {
+    if (!storeFile.exists()) return ""
     val storeType = when (storeFile.extension.lowercase()) {
         "jks" -> "JKS"
         else -> KeyStore.getDefaultType()
@@ -35,7 +32,25 @@ fun releaseCertificateSha256(): String {
     return MessageDigest.getInstance("SHA-256").digest(certificate.encoded).toHex()
 }
 
+fun releaseCertificateSha256(): String {
+    if (!hasReleaseKeystore) return ""
+    return certificateSha256(
+        rootProject.file(keystoreProperties["storeFile"] as String),
+        (keystoreProperties["storePassword"] as String).toCharArray(),
+        keystoreProperties["keyAlias"] as String,
+    )
+}
+
+fun debugCertificateSha256(): String {
+    return certificateSha256(
+        file("${System.getProperty("user.home")}/.android/debug.keystore"),
+        "android".toCharArray(),
+        "androiddebugkey",
+    )
+}
+
 val expectedReleaseSignatureSha256 = releaseCertificateSha256()
+val expectedDebugSignatureSha256 = debugCertificateSha256()
 
 android {
     namespace = "com.XiaoBaiAccount.mobile"
@@ -43,7 +58,7 @@ android {
 
     defaultConfig {
         applicationId = "com.XiaoBaiAccount.mobile"
-        minSdk = 32
+        minSdk = 26
         targetSdk = 37
         versionCode = 1
         versionName = "1.0.0"
@@ -53,10 +68,6 @@ android {
         externalNativeBuild {
             cmake {
                 cppFlags += listOf("-std=c++17")
-                arguments += listOf(
-                    "-DMYSSO_EXPECTED_PACKAGE=com.XiaoBaiAccount.mobile",
-                    "-DMYSSO_EXPECTED_SIGNATURE_SHA256=$expectedReleaseSignatureSha256"
-                )
             }
         }
     }
@@ -77,11 +88,29 @@ android {
             applicationIdSuffix = ".debug"
             isDebuggable = true
             buildConfigField("String", "DEFAULT_API_BASE", "\"https://YOU_API_DOMAIN/api\"")
+            externalNativeBuild {
+                cmake {
+                    arguments += listOf(
+                        "-DMYSSO_EXPECTED_PACKAGE=com.XiaoBaiAccount.mobile.debug",
+                        "-DMYSSO_EXPECTED_SIGNATURE_SHA256=$expectedDebugSignatureSha256",
+                        "-DMYSSO_ALLOW_UNKNOWN_INSTALLER=1"
+                    )
+                }
+            }
         }
         release {
             isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true
+            externalNativeBuild {
+                cmake {
+                    arguments += listOf(
+                        "-DMYSSO_EXPECTED_PACKAGE=com.XiaoBaiAccount.mobile",
+                        "-DMYSSO_EXPECTED_SIGNATURE_SHA256=$expectedReleaseSignatureSha256",
+                        "-DMYSSO_ALLOW_UNKNOWN_INSTALLER=0"
+                    )
+                }
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

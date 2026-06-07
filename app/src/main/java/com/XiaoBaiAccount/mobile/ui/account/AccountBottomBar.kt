@@ -31,11 +31,11 @@ fun AccountBottomBar(
     tabs: List<AccountTab>,
     selectedIndex: Int,
     settings: UiSettings,
-    backdrop: Backdrop,
+    backdrop: Backdrop?,
     onSelected: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (settings.floatingBottomBar) {
+    if (settings.floatingBottomBar && backdrop != null) {
         FloatingAccountBottomBar(
             tabs = tabs,
             selectedIndex = selectedIndex,

@@ -112,6 +112,8 @@ class MySSOApi(private val store: SecureSessionStore) {
                     status = response.code,
                     captchaRequired = error?.captchaRequired ?: false,
                     retryAfterSeconds = error?.retryAfterSeconds ?: 0,
+                    captchaFlow = error?.captchaFlow ?: "",
+                    captchaPurpose = error?.captchaPurpose ?: "",
                 )
             }
             if (T::class == Unit::class) Unit as T else json.decodeFromString<T>(text)
@@ -204,6 +206,8 @@ class ApiException(
     val status: Int,
     val captchaRequired: Boolean = false,
     val retryAfterSeconds: Int = 0,
+    val captchaFlow: String = "",
+    val captchaPurpose: String = "",
 ) : IOException(message)
 
 @kotlinx.serialization.Serializable
@@ -211,6 +215,8 @@ private data class ApiErrorEnvelope(
     val error: String = "request failed",
     @kotlinx.serialization.SerialName("captcha_required") val captchaRequired: Boolean = false,
     @kotlinx.serialization.SerialName("retry_after_seconds") val retryAfterSeconds: Int = 0,
+    @kotlinx.serialization.SerialName("captcha_flow") val captchaFlow: String = "",
+    @kotlinx.serialization.SerialName("captcha_purpose") val captchaPurpose: String = "",
 )
 
 private class SessionCookieJar(private val store: SecureSessionStore) : CookieJar {

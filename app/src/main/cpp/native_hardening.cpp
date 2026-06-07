@@ -21,6 +21,10 @@
 #define MYSSO_EXPECTED_SIGNATURE_SHA256 ""
 #endif
 
+#ifndef MYSSO_ALLOW_UNKNOWN_INSTALLER
+#define MYSSO_ALLOW_UNKNOWN_INSTALLER 0
+#endif
+
 namespace {
 
 constexpr int kDebugger = 1 << 0;
@@ -212,7 +216,7 @@ Java_com_XiaoBaiAccount_mobile_security_NativeHardening_checkNative(
         if (!signatureMatched) flags |= kSignatureMismatch;
     }
 
-    if (!isInstallerRecognized(installer)) flags |= kUnknownInstaller;
+    if (!MYSSO_ALLOW_UNKNOWN_INSTALLER && !isInstallerRecognized(installer)) flags |= kUnknownInstaller;
     if (
         apkSourceDir.empty() ||
         (apkSourceDir.find("/data/app/") == std::string::npos &&
@@ -220,10 +224,6 @@ Java_com_XiaoBaiAccount_mobile_security_NativeHardening_checkNative(
     ) {
         flags |= kNativeLibUnexpectedPath;
     }
-
-    const NativeLibState libState = inspectNativeLibraryMap();
-    if (!libState.found) flags |= kNativeLibMissing;
-    if (libState.unexpectedPath) flags |= kNativeLibUnexpectedPath;
 
     if (flags != 0) {
         __android_log_print(ANDROID_LOG_WARN, "MySSONativeHardening", "risk flags=%d", flags);

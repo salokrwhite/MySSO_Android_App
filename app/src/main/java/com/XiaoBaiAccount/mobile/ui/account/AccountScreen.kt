@@ -1,5 +1,6 @@
 package com.XiaoBaiAccount.mobile.ui.account
 
+import android.os.Build
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -49,39 +50,55 @@ fun AccountScreen(
             .distinctUntilChanged()
             .collectLatest { page -> selectedTab = page }
     }
-    val useLiquidGlass = settings.floatingBottomBar && settings.liquidGlass
-    val surfaceColor = MiuixTheme.colorScheme.surface
-    val backdrop = rememberLayerBackdrop {
-        drawRect(surfaceColor)
-        drawContent()
-    }
+    val useLiquidGlass = settings.floatingBottomBar && settings.liquidGlass && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S_V2
 
     Box(modifier.fillMaxSize()) {
-        HorizontalPager(
-            state = pagerState,
-            modifier = Modifier
-                .fillMaxSize()
-                .then(if (useLiquidGlass) Modifier.layerBackdrop(backdrop) else Modifier),
-        ) { page ->
-            when (tabs[page]) {
-                AccountTab.Profile -> ProfileTab(state, vm, settings)
-                AccountTab.Security -> SecurityTab(state, vm, settings)
-                AccountTab.Consents -> ConsentsTab(state, vm, settings)
-                AccountTab.Settings -> SettingsTab(settings, onUpdateSettings, vm::checkForUpdate)
+        if (useLiquidGlass) {
+            val surfaceColor = MiuixTheme.colorScheme.surface
+            val backdrop = rememberLayerBackdrop {
+                drawRect(surfaceColor)
+                drawContent()
             }
-        }
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .layerBackdrop(backdrop),
+            ) { page ->
+                AccountPage(tabs[page], state, vm, settings, onUpdateSettings)
+            }
 
-        AccountBottomBar(
-            tabs = tabs,
-            selectedIndex = selectedTab,
-            settings = settings,
-            backdrop = backdrop,
-            onSelected = { index ->
-                selectedTab = index
-                scope.launch { pagerState.animateScrollToPage(index) }
-            },
-            modifier = Modifier.align(Alignment.BottomCenter),
-        )
+            AccountBottomBar(
+                tabs = tabs,
+                selectedIndex = selectedTab,
+                settings = settings,
+                backdrop = backdrop,
+                onSelected = { index ->
+                    selectedTab = index
+                    scope.launch { pagerState.animateScrollToPage(index) }
+                },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        } else {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize(),
+            ) { page ->
+                AccountPage(tabs[page], state, vm, settings, onUpdateSettings)
+            }
+
+            AccountBottomBar(
+                tabs = tabs,
+                selectedIndex = selectedTab,
+                settings = settings.copy(floatingBottomBar = false, liquidGlass = false),
+                backdrop = null,
+                onSelected = { index ->
+                    selectedTab = index
+                    scope.launch { pagerState.animateScrollToPage(index) }
+                },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
 
         if (state.error.isNotBlank()) {
             Box(
@@ -93,5 +110,21 @@ fun AccountScreen(
                 MessageCard(state.error, settings)
             }
         }
+    }
+}
+
+@Composable
+private fun AccountPage(
+    tab: AccountTab,
+    state: AppState,
+    vm: AppViewModel,
+    settings: UiSettings,
+    onUpdateSettings: ((UiSettings) -> UiSettings) -> Unit,
+) {
+    when (tab) {
+        AccountTab.Profile -> ProfileTab(state, vm, settings)
+        AccountTab.Security -> SecurityTab(state, vm, settings)
+        AccountTab.Consents -> ConsentsTab(state, vm, settings)
+        AccountTab.Settings -> SettingsTab(settings, onUpdateSettings, vm::checkForUpdate)
     }
 }

@@ -147,9 +147,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 completePasswordLogin(email.trim(), password)
             }.onFailure { error ->
                 if (error is ApiException && error.captchaRequired) {
+                    val captchaFlow = error.captchaFlow.ifBlank { "password_login_mfa" }
+                    val captchaPurpose = error.captchaPurpose.ifBlank { "mfa_login" }
                     loadCaptcha(
-                        flow = "password_login_mfa",
-                        purpose = "mfa_login",
+                        flow = captchaFlow,
+                        purpose = captchaPurpose,
                         target = email.trim(),
                         email = email.trim(),
                         password = password,
@@ -389,6 +391,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val precheck = api.captchaPrecheck(CaptchaPrecheckRequest(flow, purpose, captchaTarget)).data
                 if (!precheck.required) {
                     when (flow to purpose) {
+                        "password_login_risk" to "risk_login" -> completePasswordLogin(email.ifBlank { target }, password)
                         "password_login_mfa" to "mfa_login" -> completePasswordLogin(email.ifBlank { target }, password)
                         "mfa_login" to "mfa_login" -> {
                             val result = api.resendMfaLogin(ResendMfaLoginRequest(target))
@@ -469,6 +472,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(loading = true, error = "") }
             runCatching {
                 when (challenge.flow to challenge.purpose) {
+                    "password_login_risk" to "risk_login" -> {
+                        completePasswordLogin(
+                            email = challenge.email.ifBlank { challenge.target },
+                            password = challenge.password,
+                            captchaPayload = captchaPayload,
+                        )
+                    }
                     "password_login_mfa" to "mfa_login" -> {
                         completePasswordLogin(
                             email = challenge.email.ifBlank { challenge.target },
