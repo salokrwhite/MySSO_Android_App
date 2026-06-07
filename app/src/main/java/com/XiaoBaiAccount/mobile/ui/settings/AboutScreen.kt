@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -32,12 +33,14 @@ import com.XiaoBaiAccount.mobile.UiSettings
 import com.XiaoBaiAccount.mobile.ui.component.preference.MiuixCard
 import com.XiaoBaiAccount.mobile.ui.component.preference.PreferenceList
 import com.XiaoBaiAccount.mobile.ui.component.preference.PreferenceRow
+import com.XiaoBaiAccount.mobile.ui.component.preference.PrimaryActionButton
 import com.XiaoBaiAccount.mobile.ui.i18n.t
 import top.yukonga.miuix.kmp.basic.Text
 
 @Composable
 fun AboutSettingsContent(
     settings: UiSettings,
+    onCheckUpdate: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     PreferenceList(modifier, settings) {
@@ -47,6 +50,12 @@ fun AboutSettingsContent(
         item {
             MiuixCard(settings) {
                 PreferenceRow(Icons.Rounded.Info, t("about.version"), BuildConfig.VERSION_NAME)
+                PrimaryActionButton(
+                    onClick = onCheckUpdate,
+                    enabled = true,
+                    text = t("about.checkUpdate"),
+                    icon = Icons.Rounded.SystemUpdate,
+                )
             }
         }
     }

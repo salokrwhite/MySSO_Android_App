@@ -1,6 +1,8 @@
 package com.XiaoBaiAccount.mobile
 
 import android.app.Application
+import android.content.Intent
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -11,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.net.URI
 
 data class AppState(
     val loading: Boolean = false,
@@ -20,6 +23,7 @@ data class AppState(
     val consents: List<Consent> = emptyList(),
     val qrPayload: QrPayload? = null,
     val qrMessage: String = "",
+    val updatePromptRequestedAt: Long = 0,
     val captchaChallenge: CaptchaUiChallenge? = null,
     val authMode: AuthMode = AuthMode.Login,
     val pendingLoginEmail: String = "",
@@ -80,6 +84,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var mfaLoginCooldownJob: Job? = null
     private var loginStepUpCooldownJob: Job? = null
     private var phoneBindingCooldownJob: Job? = null
+
+    val isAppVersionExpired: Boolean
+        get() {
+            val requiredVersionCode = _state.value.settings.appCurrentVersionCode
+            return requiredVersionCode > 0 && BuildConfig.VERSION_CODE < requiredVersionCode
+        }
+
+    val shouldForceUpdate: Boolean
+        get() = isAppVersionExpired && _state.value.settings.appForceUpdate
 
     init {
         refresh()
@@ -771,11 +784,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onQrScanned(raw: String) {
         val payload = api.decodeQrPayload(raw)
+        Log.d(logTag, "qr scanned type=${payload.type}, scanTokenBlank=${payload.scanToken.isBlank()}, payloadApiBase=${payload.apiBase}, storeApiBase=${store.apiBase}")
         if (payload.type != "mysso_qr_login" || payload.scanToken.isBlank()) {
             _state.update { it.copy(error = "qr.invalid") }
             return
         }
         if (normalizeApiBase(payload.apiBase) != normalizeApiBase(store.apiBase)) {
+            Log.w(logTag, "qr rejected by api base mismatch payload=${normalizeApiBase(payload.apiBase)} store=${normalizeApiBase(store.apiBase)}")
             _state.update { it.copy(error = "qr.otherServer") }
             return
         }
@@ -785,6 +800,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 api.scanQr(payload.scanToken)
                 _state.update { it.copy(qrMessage = "qr.scannedConfirm") }
             }.onFailure { error ->
+                Log.w(logTag, "qr scan request failed", error)
                 _state.update { it.copy(qrPayload = null, qrMessage = "", error = error.message.orEmpty()) }
             }
         }
@@ -792,6 +808,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun confirmQr(confirm: Boolean) {
         val payload = _state.value.qrPayload ?: return
+        if (confirm && shouldForceUpdate) {
+            openAppDownloadUrl()
+            _state.update { it.copy(error = "app.versionExpired") }
+            return
+        }
         viewModelScope.launch {
             _state.update { it.copy(loading = true, error = "") }
             runCatching {
@@ -809,8 +830,44 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun downloadLatestApp() {
+        openAppDownloadUrl()
+    }
+
+    fun checkForUpdate() {
+        _state.update {
+            it.copy(
+                updatePromptRequestedAt = System.currentTimeMillis(),
+                error = if (isAppVersionExpired) "" else "app.alreadyLatest",
+            )
+        }
+    }
+
     private fun normalizeApiBase(value: String): String {
         val trimmed = value.trim().trimEnd('/')
-        return if (trimmed.endsWith("/api")) trimmed else "$trimmed/api"
+        val withApiPath = if (trimmed.endsWith("/api")) trimmed else "$trimmed/api"
+        return runCatching {
+            val uri = URI(withApiPath)
+            val scheme = uri.scheme?.lowercase().orEmpty()
+            val host = uri.host?.lowercase().orEmpty()
+            val port = when {
+                uri.port < 0 -> ""
+                scheme == "http" && uri.port == 80 -> ""
+                scheme == "https" && uri.port == 443 -> ""
+                else -> ":${uri.port}"
+            }
+            val path = uri.path.trimEnd('/').ifBlank { "/api" }
+            "$scheme://$host$port$path"
+        }.getOrDefault(withApiPath.lowercase())
+    }
+
+    private fun openAppDownloadUrl() {
+        val downloadUrl = _state.value.settings.appDownloadUrl.trim()
+        val uri = runCatching { Uri.parse(downloadUrl) }.getOrNull()
+        if (uri == null || (uri.scheme != "http" && uri.scheme != "https") || uri.host.isNullOrBlank()) {
+            return
+        }
+        val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { getApplication<Application>().startActivity(intent) }
     }
 }

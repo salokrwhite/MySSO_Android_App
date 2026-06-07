@@ -152,6 +152,10 @@ data class PublicSettings(
     @SerialName("site_name_en") val siteNameEn: String = "",
     @SerialName("enable_qr_login") val enableQrLogin: Boolean = false,
     @SerialName("enable_phone_verification") val enablePhoneVerification: Boolean = true,
+    @SerialName("app_current_version_code") val appCurrentVersionCode: Int = 1,
+    @SerialName("app_current_version_name") val appCurrentVersionName: String = "",
+    @SerialName("app_download_url") val appDownloadUrl: String = "",
+    @SerialName("app_force_update") val appForceUpdate: Boolean = false,
     @SerialName("user_center_announcement_enabled") val announcementEnabled: Boolean = false,
     @SerialName("user_center_announcement_content") val announcementContent: String = ""
 )

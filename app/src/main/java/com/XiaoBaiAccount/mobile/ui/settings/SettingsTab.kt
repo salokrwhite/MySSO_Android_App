@@ -32,6 +32,7 @@ private enum class SettingsPage {
 fun SettingsTab(
     settings: UiSettings,
     onUpdateSettings: ((UiSettings) -> UiSettings) -> Unit,
+    onCheckUpdate: () -> Unit,
 ) {
     var currentPage by remember { mutableStateOf(SettingsPage.Home) }
     BackHandler(enabled = currentPage != SettingsPage.Home) { currentPage = SettingsPage.Home }
@@ -62,7 +63,7 @@ fun SettingsTab(
                 onUpdate = onUpdateSettings,
             )
 
-            SettingsPage.About -> AboutSettingsContent(settings = settings)
+            SettingsPage.About -> AboutSettingsContent(settings = settings, onCheckUpdate = onCheckUpdate)
         }
     }
 }

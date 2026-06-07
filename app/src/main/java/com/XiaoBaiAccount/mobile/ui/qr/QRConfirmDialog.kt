@@ -15,10 +15,17 @@ import top.yukonga.miuix.kmp.overlay.OverlayDialog
 @Composable
 fun QRConfirmDialog(state: AppState, onConfirm: (Boolean) -> Unit) {
     val payload = state.qrPayload ?: return
+    val versionExpired = state.settings.appCurrentVersionCode > 0 &&
+        com.XiaoBaiAccount.mobile.BuildConfig.VERSION_CODE < state.settings.appCurrentVersionCode &&
+        state.settings.appForceUpdate
     OverlayDialog(
         show = true,
-        title = t("qr.confirmWebSignIn"),
-        summary = t(state.qrMessage).ifBlank { "${t("qr.confirmSummary")}\n${payload.expiresAt}" },
+        title = if (versionExpired) t("app.versionExpiredTitle") else t("qr.confirmWebSignIn"),
+        summary = if (versionExpired) {
+            t("app.versionExpiredSummary")
+        } else {
+            t(state.qrMessage).ifBlank { "${t("qr.confirmSummary")}\n${payload.expiresAt}" }
+        },
         onDismissRequest = { onConfirm(false) },
         content = {
             Row(horizontalArrangement = Arrangement.SpaceBetween) {
@@ -29,7 +36,7 @@ fun QRConfirmDialog(state: AppState, onConfirm: (Boolean) -> Unit) {
                 )
                 Spacer(Modifier.width(20.dp))
                 TextButton(
-                    text = t("qr.confirmSignIn"),
+                    text = if (versionExpired) t("app.downloadLatest") else t("qr.confirmSignIn"),
                     onClick = { onConfirm(true) },
                     modifier = Modifier.weight(1f),
                 )

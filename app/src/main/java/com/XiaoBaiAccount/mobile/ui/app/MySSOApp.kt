@@ -1,6 +1,7 @@
 package com.XiaoBaiAccount.mobile.ui.app
 
 import android.Manifest
+import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.compose.runtime.Composable
@@ -15,6 +16,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import androidx.navigationevent.compose.rememberNavigationEventDispatcherOwner
 import com.XiaoBaiAccount.mobile.AppViewModel
+import com.XiaoBaiAccount.mobile.BuildConfig
 import com.XiaoBaiAccount.mobile.GuestLocaleStore
 import com.XiaoBaiAccount.mobile.MySSOTheme
 import com.XiaoBaiAccount.mobile.QrCaptureActivity
@@ -30,11 +32,15 @@ import top.yukonga.miuix.kmp.basic.Scaffold
 @Composable
 fun MySSOApp(vm: AppViewModel = viewModel()) {
     val context = LocalContext.current
+    val activity = context as? Activity
     val state by vm.state.collectAsState()
     var uiSettings by remember { mutableStateOf(UiPreferences(context).read()) }
     val uiPrefs = remember(context) { UiPreferences(context) }
     val guestLocaleStore = remember(context) { GuestLocaleStore(context) }
     var guestLocale by remember { mutableStateOf(guestLocaleStore.read()) }
+    var versionExpiredDismissed by remember(state.settings.appCurrentVersionCode) { mutableStateOf(false) }
+    var handledUpdatePromptAt by remember { mutableStateOf(0L) }
+    val updatePromptRequested = state.updatePromptRequestedAt > handledUpdatePromptAt
     val scanOptions = remember {
         ScanOptions()
             .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
@@ -70,6 +76,20 @@ fun MySSOApp(vm: AppViewModel = viewModel()) {
                         onScan = { permissionLauncher.launch(Manifest.permission.CAMERA) },
                     )
                     QRConfirmDialog(state = state, onConfirm = vm::confirmQr)
+                    if (state.settings.appCurrentVersionCode > BuildConfig.VERSION_CODE && (!versionExpiredDismissed || updatePromptRequested)) {
+                        AppVersionExpiredDialog(
+                            state = state,
+                            onDownload = vm::downloadLatestApp,
+                            onDismiss = {
+                                handledUpdatePromptAt = state.updatePromptRequestedAt
+                                if (state.settings.appForceUpdate) {
+                                    activity?.finishAndRemoveTask()
+                                } else {
+                                    versionExpiredDismissed = true
+                                }
+                            },
+                        )
+                    }
                     CaptchaDialog(
                         challenge = state.captchaChallenge,
                         onConfirm = vm::submitCaptcha,
